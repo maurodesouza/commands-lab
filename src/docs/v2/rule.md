@@ -88,48 +88,221 @@ export const actions = command.getActionsProxy();
 
 ---
 
-## 3. Registering Handlers
+## 3. Handles
 
-### Unscoped Command
+Handlers must be registered through dedicated React Handle components.
 
-```typescript
-const disposeIncrement = command.handle("counter.increment", async () => {
-  // business logic
-  return; // optional return value
-});
+A Handle is responsible for connecting one or more commands to the application logic.
+
+### Handle Location
+
+Handles must be placed according to their scope.
+
+#### Global Handles
+
+For commands that are not tied to a specific feature, use:
+
+```text
+src/components/handles/<handle-name>/<handle-name>.tsx
 ```
 
-### Scoped Command
+Example:
 
-```typescript
-const disposeAdd = command.handle(
-  "pipeline.nodes.add",
-  async (node: Node) => {
-    // `node` is strongly typed as Node
-    return { success: true };
-  },
-  {
-    instanceId: "pipeline-1",
-    meta: { label: "Main pipeline" },
-  },
-);
+```text
+src/components/handles/canvas-handle/canvas-handle.tsx
 ```
 
-### Cleanup
+#### Feature Handles
 
-Always dispose handlers when unmounting:
+For commands that belong to a specific feature, use:
+
+```text
+src/features/<feature>/components/handles/<handle-name>/<handle-name>.tsx
+```
+
+Example:
+
+```text
+src/features/pipeline/components/handles/pipeline-handle/pipeline-handle.tsx
+```
+
+Do not place Handle components in arbitrary locations.
+
+### Handle Structure
+
+A Handle must be a React component.
+
+The command handler functions must be defined inside the component body, but outside the `useEffect`.
+
+The `useEffect` is responsible only for registering and disposing the handlers.
+
+Example:
+
+```typescript
+'use client';
+
+import { useEffect } from 'react';
+
+import { actions, command } from '#/lib/command';
+import { canvasStore } from '#/stores/canvas-store';
+
+export function CanvasHandle() {
+  function handleCanvasClear() {
+    canvasStore.sections = [];
+
+    actions.panel.right.show('recommended-resources');
+  }
+
+  function handleCanvasSectionRemove(sectionId: string) {
+    const index = canvasStore.sections.findIndex(
+      section => section.id === sectionId,
+    );
+
+    if (index === -1) return;
+
+    canvasStore.sections.splice(index, 1);
+  }
+
+  useEffect(() => {
+    const disposes = [
+      command.handle(
+        'canvas.sections.clear',
+        handleCanvasClear,
+      ),
+      command.handle(
+        'canvas.section.remove',
+        handleCanvasSectionRemove,
+      ),
+    ];
+
+    return () => {
+      disposes.forEach(dispose => dispose());
+    };
+  }, []);
+
+  return null;
+}
+```
+
+### Registration Rules
+
+Each Handle component must:
+
+1. Define handler functions inside the component body.
+2. Keep handler functions outside the `useEffect`.
+3. Register handlers inside `useEffect`.
+4. Store all dispose functions.
+5. Dispose every registered handler when the component unmounts.
+6. Return `null` unless the Handle explicitly needs to render UI.
+
+### Multiple Handlers
+
+A single Handle component may register multiple related commands.
+
+Group handlers that belong to the same domain or responsibility.
+
+Example:
 
 ```typescript
 useEffect(() => {
-  const dispose1 = command.handle("counter.increment", increment);
-  const dispose2 = command.handle("counter.decrement", decrement);
+  const disposes = [
+    command.handle('canvas.section.add', handleCanvasSectionAdd),
+    command.handle('canvas.section.edit', handleCanvasSectionEdit),
+    command.handle('canvas.section.remove', handleCanvasSectionRemove),
+    command.handle('canvas.section.activate', handleCanvasSectionActivate),
+    command.handle('canvas.sections.clear', handleCanvasSectionsClear),
+  ];
 
   return () => {
-    dispose1();
-    dispose2();
+    disposes.forEach(dispose => dispose());
   };
-}, [increment, decrement]);
+}, []);
 ```
+
+Do not create a separate React component for every individual command unless there is a clear architectural reason.
+
+### Handle Responsibilities
+
+Handles should contain the application logic executed by commands.
+
+They may:
+
+* Read or update stores.
+* Call other actions.
+* Perform validation.
+* Coordinate application behavior.
+* Call parsers or domain utilities.
+* Perform asynchronous operations.
+* Trigger other commands.
+
+Keep UI rendering outside Handles.
+
+Handles are command adapters, not UI components.
+
+### Scoped Handles
+
+For instance-scoped commands, register the handler with the required `instanceId`.
+
+Example:
+
+```typescript
+export function PipelineHandle({
+  pipelineId,
+}: {
+  pipelineId: string;
+}) {
+  function handleNodeAdd(node: Node) {
+    // implementation
+  }
+
+  useEffect(() => {
+	const config =  {
+        instanceId: pipelineId,
+        meta: {
+          	label: `Pipeline ${pipelineId}`,
+        },
+    }
+
+    const dispose = command.handle(
+      'pipeline.nodes.add',
+      handleNodeAdd,
+      config,
+    );
+
+    return dispose;
+  }, [pipelineId]);
+
+  return null;
+}
+```
+
+The `instanceId` must represent the actual instance handled by the component.
+
+### Mounting Handles
+
+Handle components must be mounted somewhere in the application tree where they remain active for the lifetime of the commands they handle.
+
+Do not register global commands directly inside arbitrary components when the Handle architecture applies.
+
+Do not call `command.handle()` directly from event handlers, render functions, or arbitrary utility modules.
+
+### Important
+
+The standard pattern is:
+
+```text
+React Handle Component
+        ↓
+handler functions
+        ↓
+useEffect
+        ↓
+command.handle()
+        ↓
+dispose on unmount
+```
+
+This is the official pattern for registering command handlers in the project.
 
 ---
 
