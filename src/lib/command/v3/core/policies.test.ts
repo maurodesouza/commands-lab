@@ -571,6 +571,47 @@ describe("timers", () => {
 		expect(signals.get("a")?.aborted).toBe(true);
 	});
 
+	it("debounce: a lane function debounces each entity on its own", async () => {
+		const command = createCommand<TestActions>();
+		const saved: string[] = [];
+
+		command.handle(
+			"form.save",
+			(form) => {
+				saved.push(`${form.id}:${form.value}`);
+				return form.value;
+			},
+			{ debounce: 100, lane: (form) => form.id },
+		);
+
+		const first = command.actions.form
+			.save({ id: "1", value: "a" })
+			.catch((error) => error.reason);
+		command.actions.form.save({ id: "2", value: "a" });
+		command.actions.form.save({ id: "1", value: "b" });
+		await vi.advanceTimersByTimeAsync(100);
+
+		expect(await first).toBe("superseded");
+		expect(saved).toEqual(["2:a", "1:b"]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("a throwing listener does not break the command", async () => {
+		const command = createCommand<TestActions>();
+		const reported = vi.fn();
+		process.on("unhandledRejection", reported);
+
+		command.on(() => {
+			throw new Error("broken observer");
+		});
+		command.handle("ping", () => "pong");
+
+		expect(await command.actions.ping()).toBe("pong");
+
+		await vi.advanceTimersByTimeAsync(10);
+		process.off("unhandledRejection", reported);
+	});
+
 	it("disposing a handler stops its rate gate", async () => {
 		const command = createCommand<TestActions>();
 		const handler = vi.fn(async () => "pong");

@@ -23,21 +23,30 @@ type AnyConfig = HandleOptions &
 /** Calls a concurrency policy arbitrates: `count` running, `queue` waiting. */
 type Lane = { count: number; queue: Run[]; draining: boolean; key?: string };
 
+/** Debounce / throttle state: the call waiting for the timer and how to stop it. */
+type Gate = {
+	key: string;
+	waiting?: Run;
+	stopTimer?: Dispose;
+	throttling: boolean;
+};
+
 const noop = () => {};
 const NO_CONFIG: AnyConfig = {};
 
 let neverAborted: AbortSignal | undefined;
 
-/** A registered handler. Doubles as the context of sync handlers. */
+/**
+ * A registered handler. Doubles as the context of sync handlers.
+ * Optional fields are `declare`d so they cost nothing until used.
+ */
 class Entry {
-	lane?: Lane;
-	transition?: string;
+	declare lane?: Lane;
+	declare transition?: string;
 	dead = false;
 
-	/** Rate gate: the call waiting for the timer, and how to stop the timer. */
-	waiting?: Run;
-	stopTimer?: Dispose;
-	throttling = false;
+	/** One rate gate per lane name ("" when the lane is not a function). */
+	declare gates?: Map<string, Gate>;
 
 	constructor(
 		readonly command: string,
@@ -56,23 +65,24 @@ class Entry {
 
 /** One accepted async dispatch. Doubles as the context of its handler. */
 class Run {
-	promise!: Promise<unknown>;
-	resolve!: (value: unknown) => void;
-	reject!: (error: unknown) => void;
+	declare promise: Promise<unknown>;
+	declare resolve: (value: unknown) => void;
+	declare reject: (error: unknown) => void;
 
-	policy?: Concurrency;
-	timeout?: number;
-	transition?: string;
-	laneName?: string;
-	lane?: Lane;
+	declare policy?: Concurrency;
+	declare timeout?: number;
+	declare transition?: string;
+	declare laneName?: string;
+	declare lane?: Lane;
+	declare gate?: Gate;
 
 	started = false;
 	done = false;
 
-	timer?: ReturnType<typeof setTimeout>;
-	unlisten?: Dispose;
-	controller?: AbortController;
-	aborted?: CommandAborted;
+	declare timer?: ReturnType<typeof setTimeout>;
+	declare unlisten?: Dispose;
+	declare controller?: AbortController;
+	declare aborted?: CommandAborted;
 
 	constructor(
 		readonly entry: Entry,
@@ -138,7 +148,13 @@ export function createCommand<TActions>(
 		extra?: Partial<CommandEvent>,
 	) => {
 		const event = { type, command, instanceId, payload, ...extra };
-		for (const listener of listeners) listener(event);
+		for (const listener of listeners)
+			try {
+				listener(event);
+			} catch (error) {
+				// A broken observer must not break the command: report it apart.
+				Promise.reject(error);
+			}
 	};
 	// #endregion
 
@@ -162,6 +178,11 @@ export function createCommand<TActions>(
 		return lane;
 	};
 
+	/** A gate exists only while a call waits in it or its window is open. */
+	const closeGate = (entry: Entry, gate: Gate) => {
+		if (!gate.waiting && !gate.stopTimer) entry.gates?.delete(gate.key);
+	};
+
 	/** Named lanes exist only while busy; the default one lives with its handler. */
 	const release = (lane: Lane) => {
 		if (
@@ -178,18 +199,20 @@ export function createCommand<TActions>(
 		run.done = true;
 		runs.delete(run);
 
-		const { entry, lane } = run;
+		const { entry, lane, gate } = run;
 
 		if (run.timer !== undefined) clearTimeout(run.timer);
 		run.unlisten?.();
 
-		if (entry.waiting === run) {
-			entry.waiting = undefined;
+		if (gate?.waiting === run) {
+			gate.waiting = undefined;
 
-			if (!entry.throttling && entry.stopTimer) {
-				entry.stopTimer();
-				entry.stopTimer = undefined;
+			if (!gate.throttling && gate.stopTimer) {
+				gate.stopTimer();
+				gate.stopTimer = undefined;
 			}
+
+			closeGate(entry, gate);
 		}
 
 		if (run.transition !== undefined) transitions.dec(run.transition);
@@ -205,18 +228,16 @@ export function createCommand<TActions>(
 		if (ok) run.resolve(value);
 		else run.reject(value);
 
-		if (listeners.size) {
-			const { command, instanceId } = entry;
-
-			if (ok)
-				emit("success", command, instanceId, run.payload, { result: value });
-			else if (aborted)
-				emit("abort", command, instanceId, run.payload, {
-					reason: value.reason,
-					error: value,
-				});
-			else emit("error", command, instanceId, run.payload, { error: value });
-		}
+		if (listeners.size)
+			emit(
+				ok ? "success" : aborted ? "abort" : "error",
+				entry.command,
+				entry.instanceId,
+				run.payload,
+				ok
+					? { result: value }
+					: { error: value, reason: aborted ? value.reason : undefined },
+			);
 
 		if (!lane) return;
 
@@ -352,17 +373,17 @@ export function createCommand<TActions>(
 		execute(run);
 	};
 
-	const openWindow = (entry: Entry, delay: number | "frame") => {
-		entry.throttling = true;
-		entry.stopTimer = after(delay, () => {
-			const { waiting } = entry;
-			entry.waiting = entry.stopTimer = undefined;
-			entry.throttling = false;
+	const openWindow = (entry: Entry, gate: Gate, delay: number | "frame") => {
+		gate.throttling = true;
+		gate.stopTimer = after(delay, () => {
+			const { waiting } = gate;
+			gate.waiting = gate.stopTimer = undefined;
+			gate.throttling = false;
 
 			if (waiting) {
-				openWindow(entry, delay);
+				openWindow(entry, gate, delay);
 				admit(waiting);
-			}
+			} else closeGate(entry, gate);
 		});
 	};
 
@@ -430,25 +451,36 @@ export function createCommand<TActions>(
 			run.unlisten = () => signal.removeEventListener("abort", onAbort);
 		}
 
-		if (debounce !== undefined) {
-			if (entry.waiting) abort(entry.waiting, "superseded");
-			entry.stopTimer?.();
-			entry.throttling = false;
+		if (debounce === undefined && throttle === undefined) admit(run);
+		else {
+			// A lane function splits the gate too: debounce per entity, not per command.
+			const key = typeof lane === "function" ? (run.laneName as string) : "";
+			if (!entry.gates) entry.gates = new Map();
 
-			entry.waiting = run;
-			entry.stopTimer = after(debounce, () => {
-				entry.waiting = entry.stopTimer = undefined;
-				admit(run);
-			});
-		} else if (throttle !== undefined) {
-			if (entry.throttling) {
-				if (entry.waiting) abort(entry.waiting, "superseded");
-				entry.waiting = run;
-			} else {
-				openWindow(entry, throttle);
-				admit(run);
-			}
-		} else admit(run);
+			const gate = entry.gates.get(key) ?? { key, throttling: false };
+			const wait = () => {
+				if (gate.waiting) abort(gate.waiting, "superseded");
+				gate.waiting = run;
+				run.gate = gate;
+			};
+
+			if (debounce !== undefined) {
+				wait();
+				gate.stopTimer?.();
+				gate.throttling = false;
+				gate.stopTimer = after(debounce, () => {
+					gate.waiting = gate.stopTimer = undefined;
+					closeGate(entry, gate);
+					admit(run);
+				});
+			} else if (gate.throttling) wait();
+			else openWindow(entry, gate, throttle as number | "frame");
+
+			// Set last: aborting the previous waiting call may have closed the gate.
+			entry.gates.set(key, gate);
+
+			if (!run.gate) admit(run);
+		}
 
 		return run.promise;
 	};
@@ -475,9 +507,10 @@ export function createCommand<TActions>(
 			instances.remove(entry.domain, instanceId);
 		}
 
-		entry.stopTimer?.();
-		entry.stopTimer = undefined;
-		entry.throttling = false;
+		if (entry.gates) {
+			for (const gate of entry.gates.values()) gate.stopTimer?.();
+			entry.gates = undefined;
+		}
 
 		abortWhere((run) => run.entry === entry, "disposed");
 	};

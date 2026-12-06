@@ -11,7 +11,7 @@ export class CommandAborted extends Error {
 		readonly reason: AbortReason,
 		readonly command: string,
 	) {
-		super(`[command] ${command} aborted: ${reason}`);
+		super(`${command}: ${reason}`);
 	}
 }
 
