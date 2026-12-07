@@ -12,7 +12,10 @@
     "test": "vitest run",
     "format": "biome format",
     "lint": "biome lint",
-    "check": "biome check"
+    "check": "biome check",
+    "typecheck": "tsc --noEmit",
+    "bench": "vitest bench --run",
+    "size": "node scripts/size.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.18",
