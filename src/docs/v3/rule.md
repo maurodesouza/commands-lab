@@ -16,8 +16,8 @@ This is the standard pattern for application commands and actions.
 * `domain-handle` and `domain-actions` belong together in the same domain/subdomain folder.
 * Global `Actions` must remain empty. **Do not add application-specific actions directly to the global interface. Extend it through module augmentation from the feature/domain that owns the action.**
 * `command`, `actions` and the hooks (`useHandle`, `useTransition`, `useInstances`) are already created. **Never create another bus.**
-* Use `ScopedAction` when an action belongs to a specific instance/context.
-* Use `Action` when an action is global.
+* Use `ScopedAsyncAction` when an action belongs to a specific instance/context.
+* Use `AsyncAction` when an action is global.
 * Use `SyncAction` / `ScopedSyncAction` only for high-frequency updates that must apply in the same frame (dragging, sliders, color pickers, pointer tracking).
 * Register handlers through Handle components, with `useHandle`.
 * **Prefer dispatching through the `actions` proxy.**
@@ -107,7 +107,7 @@ Split the interaction in two actions: a sync one for what the user must see imme
 
 ```typescript
 actions.color.preview(color); // SyncAction: applied in the same frame
-actions.color.commit(color);  // Action with { concurrency: "latest", debounce: 300 }
+actions.color.commit(color);  // AsyncAction with { concurrency: "latest", debounce: 300 }
 ```
 
 Never `await`, call an API or start a transition from a sync handler.
@@ -150,7 +150,7 @@ Outside React, read `command.instances.get("pipeline")`.
 
 * [ ] Define the context.
 * [ ] Create the domain/subdomain folder containing `domain-actions.ts` and `domain-handle.tsx`.
-* [ ] Define the action types (`Action`, `ScopedAction`, `SyncAction`, `ScopedSyncAction`).
+* [ ] Define the action types (`AsyncAction`, `ScopedAsyncAction`, `SyncAction`, `ScopedSyncAction`).
 * [ ] Register handlers in the Handle with `useHandle`.
 * [ ] Declare `concurrency` (and `debounce` / `throttle` / `timeout` when needed) for commands that call an API.
 * [ ] Dispatch commands through the `actions` proxy.
@@ -212,19 +212,19 @@ Multiple dashboards can exist on the screen, so their commands may require a sco
 
 ### Scoped Action
 
-Use `ScopedAction` when the command operates on a specific instance/context.
+Use `ScopedAsyncAction` when the command operates on a specific instance/context.
 
 ```typescript
 // /src/features/pipeline/types.ts
 
-import type { ScopedAction } from "#/lib/command";
+import type { ScopedAsyncAction } from "#/lib/command";
 
 export type AddPipelinePayload = {};
 
 declare module "#/lib/command/global" {
   interface Actions {
     pipeline: {
-      add: ScopedAction<AddPipelinePayload>;
+      add: ScopedAsyncAction<AddPipelinePayload>;
     };
   }
 }
@@ -232,21 +232,21 @@ declare module "#/lib/command/global" {
 
 ### Global Action
 
-Use `Action` when the command does not belong to a specific instance. The second type argument is the result.
+Use `AsyncAction` when the command does not belong to a specific instance. The second type argument is the result.
 
 ```typescript
 // /src/features/modal/types.ts
 
-import type { Action } from "#/lib/command";
+import type { AsyncAction } from "#/lib/command";
 
 export type OpenModalPayload = {};
 
 declare module "#/lib/command/global" {
   interface Actions {
     modal: {
-      open: Action<OpenModalPayload>;
-      close: Action;
-      confirm: Action<ConfirmPayload, boolean>;
+      open: AsyncAction<OpenModalPayload>;
+      close: AsyncAction;
+      confirm: AsyncAction<ConfirmPayload, boolean>;
     };
   }
 }
@@ -254,7 +254,7 @@ declare module "#/lib/command/global" {
 
 ### Sync Action
 
-Use `SyncAction` (or `ScopedSyncAction`) for high-frequency updates. Add its path to the `sync` list where the bus is created.
+Use `SyncAction` (or `ScopedSyncAction`) for high-frequency updates. Register its handler with `{ sync: true }`; the bus itself is never changed.
 
 ```typescript
 // /src/features/theme/types.ts
@@ -331,7 +331,7 @@ Rules:
 Before implementing a command:
 
 * Is the context correctly scoped?
-* Should the action be `Action`, `ScopedAction` or a sync one?
+* Should the action be `AsyncAction`, `ScopedAsyncAction` or a sync one?
 * Does the action belong to a domain/feature rather than global code?
 * Is there already an existing `command` and `actions` instance?
 * What happens when it is called twice? Is `concurrency` declared?

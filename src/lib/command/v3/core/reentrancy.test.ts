@@ -129,11 +129,15 @@ describe("handlers that fail with another call's abort", () => {
 		bus.on((event) => {
 			if (event.command === "form.save") events.push(event.type);
 		});
+		bus.handle("counter.reset", () => new Promise<void>(() => {}), {
+			concurrency: "drop",
+		});
 		bus.handle("form.save", async () => {
-			await bus.actions.counter.reset(); // no handler registered
+			await bus.actions.counter.reset(); // dropped: one is already running
 			return "saved";
 		});
 
+		bus.actions.counter.reset();
 		bus.actions.form.save({ id: "1", value: "a" });
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		process.off("unhandledRejection", reported);

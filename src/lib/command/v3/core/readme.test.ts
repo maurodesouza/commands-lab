@@ -2,24 +2,24 @@ import { describe, expect, it } from "vitest";
 import { actionsV2 } from "#/lib/command/v2";
 import { createCommand } from "./bus";
 import { isAborted } from "./errors";
-import type { Action, ScopedAction, SyncAction } from "./types";
+import type { AsyncAction, ScopedAsyncAction, SyncAction } from "./types";
 
 // Keeps the README samples honest: they must compile and behave as documented.
 type Node = { id: string; label: string };
 type Todo = { id: string; title: string };
 
 interface Actions {
-	counter: { increment: Action };
-	search: { run: Action<string, string[]> };
-	pipeline: { nodes: { add: ScopedAction<Node> } };
+	counter: { increment: AsyncAction };
+	search: { run: AsyncAction<string, string[]> };
+	pipeline: { nodes: { add: ScopedAsyncAction<Node> } };
 	color: { preview: SyncAction<string> };
-	todo: { save: Action<Todo> };
-	form: { save: Action; reset: Action };
+	todo: { save: AsyncAction<Todo> };
+	form: { save: AsyncAction; reset: AsyncAction };
 }
 
 describe("README samples", () => {
 	it("registers and dispatches as documented", async () => {
-		const command = createCommand<Actions>({ sync: ["color.preview"] });
+		const command = createCommand<Actions>();
 		const { actions } = command;
 		let color = "";
 

@@ -2,13 +2,17 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { StrictMode, useEffect, useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { type Action, createCommand, type ScopedAction } from "../core";
+import {
+	type AsyncAction,
+	createCommand,
+	type ScopedAsyncAction,
+} from "../core";
 import { createCommandHooks } from ".";
 
 type Actions = {
-	counter: { add: Action<number, number> };
-	job: { run: Action };
-	panel: { open: ScopedAction };
+	counter: { add: AsyncAction<number, number> };
+	job: { run: AsyncAction };
+	panel: { open: ScopedAsyncAction };
 };
 
 function setup() {

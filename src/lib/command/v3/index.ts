@@ -6,7 +6,7 @@ import { createCommandHooks } from "./react";
 export * from "./core";
 export type { ActionsV3 } from "./global";
 
-export const commandV3 = createCommand<ActionsV3>({ sync: ["color.preview"] });
+export const commandV3 = createCommand<ActionsV3>();
 
 export const actionsV3 = commandV3.actions;
 

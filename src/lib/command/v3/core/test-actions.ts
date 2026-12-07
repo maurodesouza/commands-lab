@@ -1,6 +1,6 @@
 import type {
-	Action,
-	ScopedAction,
+	AsyncAction,
+	ScopedAsyncAction,
 	ScopedSyncAction,
 	SyncAction,
 } from "./types";
@@ -10,25 +10,25 @@ export type Node = { id: string; label: string };
 /** Action surface shared by the core tests (README examples plus V3 types). */
 export interface TestActions {
 	counter: {
-		increment: Action;
-		decrement: Action;
-		reset: Action;
+		increment: AsyncAction;
+		decrement: AsyncAction;
+		reset: AsyncAction;
 	};
 
 	pipeline: {
 		nodes: {
-			add: ScopedAction<Node>;
-			count: ScopedAction<undefined, number>;
+			add: ScopedAsyncAction<Node>;
+			count: ScopedAsyncAction<undefined, number>;
 		};
 	};
 
 	search: {
-		run: Action<string, string[]>;
+		run: AsyncAction<string, string[]>;
 	};
 
 	form: {
-		save: Action<{ id: string; value: string }, string>;
-		reset: Action;
+		save: AsyncAction<{ id: string; value: string }, string>;
+		reset: AsyncAction;
 	};
 
 	color: {
@@ -40,7 +40,7 @@ export interface TestActions {
 		move: ScopedSyncAction<number, number>;
 	};
 
-	ping: Action<undefined, string>;
+	ping: AsyncAction<undefined, string>;
 }
 
 export const flush = async () => {
