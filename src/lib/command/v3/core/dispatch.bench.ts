@@ -1,10 +1,10 @@
 import { bench, describe } from "vitest";
 import { actionsV2, commandV2 } from "#/lib/command/v2";
 import { createCommand } from "./bus";
-import type { Action, SyncAction } from "./types";
+import type { AsyncAction, SyncAction } from "./types";
 
 type BenchActions = {
-	color: { change: SyncAction<string>; save: Action<string> };
+	color: { change: SyncAction<string>; save: AsyncAction<string> };
 };
 
 let sink = "";

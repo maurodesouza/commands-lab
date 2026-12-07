@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCommand } from "./bus";
-import { CommandAborted, isAborted } from "./errors";
 import { deferred, flush, type TestActions } from "./test-actions";
 import type { CommandEvent } from "./types";
 
@@ -174,9 +173,6 @@ describe("sync actions", () => {
 		const dispose = create().handle("color.clear", () => {}, { sync: true });
 		dispose();
 
-		const declared = createCommand<TestActions>({ sync: ["color.change"] });
-		expect(declared.actions.color.change("#fff")).toBeUndefined();
-
 		const learned = create();
 		learned.handle("color.change", (color) => color, { sync: true })();
 		expect(learned.actions.color.change("#fff")).toBeUndefined();
@@ -238,22 +234,19 @@ describe("registration", () => {
 });
 
 describe("no handler", () => {
-	it("rejects async dispatches with a handled CommandAborted", async () => {
+	it("resolves undefined, like V2", async () => {
 		const { actions } = create();
-		const unhandled = vi.fn();
-		process.on("unhandledRejection", unhandled);
 
-		actions.ping();
-		await new Promise((resolve) => setTimeout(resolve, 10));
-		process.off("unhandledRejection", unhandled);
+		const result = actions.ping();
 
-		expect(unhandled).not.toHaveBeenCalled();
+		expect(result).toBeInstanceOf(Promise);
+		await expect(result).resolves.toBeUndefined();
+	});
 
-		const error = await actions.ping().catch((e: unknown) => e);
-		expect(isAborted(error)).toBe(true);
-		expect(error).toBeInstanceOf(CommandAborted);
-		expect((error as CommandAborted).reason).toBe("unhandled");
-		expect((error as CommandAborted).command).toBe("ping");
+	it("resolves undefined for a sync action that never had a handler", async () => {
+		const { actions } = create();
+
+		await expect(actions.color.change("#fff")).resolves.toBeUndefined();
 	});
 
 	it("starts no transition", () => {
@@ -438,7 +431,9 @@ describe("instances", () => {
 	});
 
 	it("scopes single-segment commands", async () => {
-		type Flat = { refresh: import("./types").ScopedAction<undefined, string> };
+		type Flat = {
+			refresh: import("./types").ScopedAsyncAction<undefined, string>;
+		};
 		const { handle, actions, instances } = createCommand<Flat>();
 
 		handle("refresh", () => "a", { instanceId: "a" });

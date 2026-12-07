@@ -27,8 +27,7 @@ export type AbortReason =
 	| "cancelled"
 	| "disposed"
 	| "timeout"
-	| "signal"
-	| "unhandled";
+	| "signal";
 
 export type RunOptions = {
 	concurrency?: Concurrency;
@@ -68,13 +67,13 @@ export type Instance = { id: string; label?: string; meta?: InstanceMeta };
 // #endregion
 
 // #region Actions
-export type Action<TPayload = undefined, TResult = void> = [TPayload] extends [
-	undefined,
-]
+export type AsyncAction<TPayload = undefined, TResult = void> = [
+	TPayload,
+] extends [undefined]
 	? (payload?: TPayload, config?: DispatchConfig) => Promise<TResult>
 	: (payload: TPayload, config?: DispatchConfig) => Promise<TResult>;
 
-export type ScopedAction<TPayload = undefined, TResult = void> = (
+export type ScopedAsyncAction<TPayload = undefined, TResult = void> = (
 	payload: TPayload,
 	config: ScopedConfig,
 ) => Promise<TResult>;
@@ -152,9 +151,6 @@ export type IsScoped<TAction> = TAction extends (
 		: false
 	: false;
 
-export type SyncPath<T> = {
-	[K in ActionPath<T>]: IsSync<ActionAt<T, K>> extends true ? K : never;
-}[ActionPath<T>];
 // #endregion
 
 // #region Handlers
@@ -231,15 +227,6 @@ export interface Instances {
 
 // #region Command
 export type CancelTarget = { instanceId?: string; lane?: string };
-
-export type CommandOptions<TActions> = {
-	/**
-	 * Sync paths known up front. Without it, a sync action dispatched before any
-	 * handler was ever registered for its path cannot be told apart from an
-	 * async one and gets the async "unhandled" result (a rejected promise).
-	 */
-	sync?: readonly SyncPath<TActions>[];
-};
 
 export interface Command<TActions> {
 	/** `actions.domain.action(payload, config)` is `dispatch("domain.action", ...)`. */

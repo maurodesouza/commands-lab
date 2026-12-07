@@ -8,7 +8,6 @@ import type {
 	Command,
 	CommandEvent,
 	CommandListener,
-	CommandOptions,
 	Concurrency,
 	DispatchConfig,
 	Dispose,
@@ -124,12 +123,12 @@ const rejected = (error: CommandAborted) => {
 	return promise;
 };
 
-export function createCommand<TActions>(
-	options?: CommandOptions<TActions>,
-): Command<TActions> {
+export function createCommand<TActions>(): Command<TActions> {
 	const unscoped = new Map<string, Entry>();
 	const scoped = new Map<string, Map<string, Entry>>();
-	const syncPaths = new Set<string>(options?.sync);
+	// Paths that had a sync handler at some point. Types do not exist at
+	// runtime, so this is how a dispatch with no handler knows what to return.
+	const syncPaths = new Set<string>();
 
 	const runs = new Set<Run>();
 	const lanes = new Map<string, Lane>();
@@ -584,9 +583,9 @@ export function createCommand<TActions>(
 		if (!entry) {
 			if (listeners.size) emit("unhandled", { command, instanceId }, payload);
 
-			return syncPaths.has(command)
-				? undefined
-				: rejected(new CommandAborted("unhandled", command));
+			// Nothing ran, so there is no value: `undefined` for a sync action, a
+			// promise of it for the others (safe to await and to chain).
+			return syncPaths.has(command) ? undefined : Promise.resolve();
 		}
 
 		if (!entry.sync) return start(entry, payload, config);

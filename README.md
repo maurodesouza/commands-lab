@@ -161,33 +161,33 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
 
   #### Overview
 
-  V3 keeps the V2 API (`command.handle`, `command.dispatch`, the `actions` proxy, `Action` / `ScopedAction`, `instanceId`, `meta`, `transition`) and removes its limits: overlapping calls follow a declared policy, any call can be cancelled, and high-frequency updates have a synchronous path.
+  V3 keeps the V2 API (`command.handle`, `command.dispatch`, the `actions` proxy, `AsyncAction` / `ScopedAsyncAction`, `instanceId`, `meta`, `transition`) and removes its limits: overlapping calls follow a declared policy, any call can be cancelled, and high-frequency updates have a synchronous path.
 
   - `src/lib/command/v3/core/`: the bus. Framework-agnostic, zero dependencies, no imports outside the folder.
   - `src/lib/command/v3/react/`: React bindings (`useHandle`, `useTransition`, `useInstances`). Imports only `react` and the core.
   - `src/lib/command/v3/index.ts` + `global.ts`: the lab's own bus (`commandV3`, `actionsV3`) and its `ActionsV3` interface.
   - Demo on the `/v3` route (`src/components/v3`): counter, scoped content, a playground with one card per concurrency policy, and a color picker compared against V2.
 
-  Mental model: a bus is created by a factory (`createCommand<Actions>()`), not a singleton. An action is either **async** (`Action`, `ScopedAction`: returns a promise, tracked by transitions, subject to policies) or **sync** (`SyncAction`, `ScopedSyncAction`: the handler runs in the caller's stack and its value is returned directly).
+  Mental model: a bus is created by a factory (`createCommand<Actions>()`), not a singleton. An action is either **async** (`AsyncAction`, `ScopedAsyncAction`: returns a promise, tracked by transitions, subject to policies) or **sync** (`SyncAction`, `ScopedSyncAction`: the handler runs in the caller's stack and its value is returned directly).
 
   #### Examples
 
   Define the action surface and create the bus:
 
   ```ts
-  import { createCommand, type Action, type ScopedAction, type SyncAction } from "#/lib/command/v3/core";
+  import { createCommand, type AsyncAction, type ScopedAsyncAction, type SyncAction } from "#/lib/command/v3/core";
   import { createCommandHooks } from "#/lib/command/v3/react";
 
   type Node = { id: string; label: string };
 
   export interface Actions {
-    counter: { increment: Action };
-    search: { run: Action<string, string[]> };          // payload, result
-    pipeline: { nodes: { add: ScopedAction<Node> } };
+    counter: { increment: AsyncAction };
+    search: { run: AsyncAction<string, string[]> };          // payload, result
+    pipeline: { nodes: { add: ScopedAsyncAction<Node> } };
     color: { preview: SyncAction<string> };
   }
 
-  export const command = createCommand<Actions>({ sync: ["color.preview"] });
+  export const command = createCommand<Actions>();
   export const actions = command.actions;
   export const { useHandle, useTransition, useInstances } = createCommandHooks(command);
   ```
@@ -269,7 +269,6 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
   | `disposed` | Its handler was disposed or replaced |
   | `timeout` | The handler took longer than `timeout` |
   | `signal` | The caller's `signal` aborted |
-  | `unhandled` | No handler is registered |
 
   ```ts
   command.cancel("search.run");                               // one command
@@ -360,7 +359,7 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
 
   Behavior changes to know when moving from V2:
 
-  - Dispatching a command with no handler rejects with a handled `CommandAborted` (`reason: "unhandled"`) instead of resolving `undefined`. Fire-and-forget calls stay silent; `await`ing callers no longer continue with a value that does not exist. Sync actions return `undefined`.
+  - Dispatching a command with no handler resolves `undefined`, as in V2, and emits an `unhandled` event on `command.on`. Use `command.has()` to check beforehand. Sync actions return `undefined`.
   - Registering a handler for a command that already has one replaces it (V2 kept the first one). The dispose of the replaced registration does nothing.
   - The default transition key of a scoped command is `[command, instanceId]` (V2 exposed its internal `"instanceId:command"` string).
   - Disposing a handler aborts its calls in flight.
@@ -385,7 +384,7 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
   | A single-segment command silently ignores `instanceId` | Scoped like any other |
   | The default transition key leaks the internal key format | `[command]` / `[command, instanceId]` |
   | Handlers get no context | `signal`, `command`, `instanceId` |
-  | A dispatch with no handler resolves `undefined` against its declared type | Rejects with a handled `CommandAborted`; `command.has()` |
+  | A dispatch with no handler resolves `undefined` against its declared type | Kept (resolves `undefined`); observable through the `unhandled` event and `command.has()` |
   | `await actions.domain.action` (missing parentheses) never settles: the proxy answers `then` | Proxy nodes are not thenables |
   | Hooks have no server snapshot: a component using `useTransitionV2` fails server rendering and falls back to the client | `getServerSnapshot` provided |
   | The bus depends on Vite (`import.meta.env`) | No environment access |
@@ -399,7 +398,7 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
   - **A running handler cannot be interrupted.** JavaScript has no way to stop a function. Cancelling means: the `signal` aborts, the caller's promise rejects immediately, and the handler's late result is ignored. A handler that ignores `signal` keeps doing its work to the end.
   - **Awaiting an aborted call throws.** The bus silences the promise it returns, not promises derived from it. `onClick={async () => { await actions.save(); toast(); }}` under `drop` reports an unhandled rejection for the outer function when the call is dropped. The continuation correctly does not run; catch with `isAborted` when awaiting, or do not await.
   - **A rate-limited action cannot be sync.** Debounce and throttle defer the call, so there is no value to return in the caller's stack. Use a sync action for the instant part and an async one for the deferred part.
-  - **Sync paths should be declared in `createCommand({ sync })`.** The bus has no runtime schema: a sync action dispatched before any handler was ever registered for its path can only be recognized as sync if it was declared. Undeclared, that first call returns a handled rejected promise instead of `undefined`.
+  - **A sync action that never had a handler returns a promise.** The bus has no runtime schema and learns that a path is sync when its handler is registered (`{ sync: true }`). Dispatched before that, a sync action gets the same answer as an async one: a promise resolved with `undefined`. Once a handler was registered, even if disposed later, it returns `undefined`.
   - **`useHandle` reads its options when it registers** (mount, or a change of command or `instanceId`). Changing `concurrency`, `debounce` or `meta` between renders has no effect; the handler function itself is always the latest.
   - **One handler per command and instance.** Registering again replaces the previous handler, and the replaced one does not come back when the newer is disposed. Two components mounted at once for the same command and `instanceId` are a bug in the application; the `replaced` event points at it.
   - **Size.** The core is 3.02 kB gzip: 22 bytes over the 3 kB that was budgeted and above the 2 kB that was aimed for. The last bytes went into surviving listeners and handlers that re-enter the bus. Going lower means dropping policies or giving up readable internals.
