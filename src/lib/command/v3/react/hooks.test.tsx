@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { StrictMode, useState } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { type Action, createCommand, type ScopedAction } from "../core";
 import { createCommandHooks } from ".";
@@ -69,6 +69,36 @@ describe("useHandle", () => {
 
 		view.unmount();
 		expect(command.has("job.run")).toBe(false);
+	});
+
+	it("is registered before the effects of the same commit run", async () => {
+		const { command, useHandle } = setup();
+		let outcome: unknown;
+
+		function Child() {
+			useEffect(() => {
+				command.actions.counter.add(1).then(
+					(value) => {
+						outcome = value;
+					},
+					(error) => {
+						outcome = error.reason;
+					},
+				);
+			}, []);
+
+			return null;
+		}
+
+		function Parent() {
+			useHandle("counter.add", (amount) => amount);
+			return <Child />;
+		}
+
+		render(<Parent />);
+		await act(async () => {});
+
+		expect(outcome).toBe(1);
 	});
 
 	it("follows the instanceId", () => {

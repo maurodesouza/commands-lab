@@ -1,5 +1,21 @@
 import type { Dispose } from "./types";
 
+/**
+ * Calls every listener. One that throws is reported as an unhandled rejection
+ * instead of breaking the caller or silencing the listeners after it.
+ */
+export function notify<TArgs extends unknown[]>(
+	listeners: Iterable<(...args: TArgs) => void>,
+	...args: TArgs
+) {
+	for (const listener of listeners)
+		try {
+			listener(...args);
+		} catch (error) {
+			Promise.reject(error);
+		}
+}
+
 /** Listeners grouped by key: only the listeners of the key that changed run. */
 export function keyed() {
 	const groups = new Map<string, Set<() => void>>();
@@ -21,7 +37,7 @@ export function keyed() {
 
 		emit(key: string) {
 			const group = groups.get(key);
-			if (group) for (const listener of group) listener();
+			if (group) notify(group);
 		},
 	};
 }

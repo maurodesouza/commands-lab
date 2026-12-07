@@ -5,7 +5,7 @@ import { gzipSync } from "node:zlib";
 import { build } from "vite";
 
 const targets = [
-	{ name: "core", entry: "src/lib/command/v3/core/index.ts", budget: 3000 },
+	{ name: "core", entry: "src/lib/command/v3/core/index.ts", budget: 3100 },
 	{
 		name: "react",
 		entry: "src/lib/command/v3/react/index.ts",

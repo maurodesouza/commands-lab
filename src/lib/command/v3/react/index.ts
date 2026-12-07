@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useSyncExternalStore,
+} from "react";
 import type {
 	ActionAt,
 	ActionPath,
@@ -19,6 +25,14 @@ type AnyHandle = (
 
 const notExecuting = () => false;
 
+/**
+ * Handlers register in the layout phase, before any passive effect runs: a
+ * component may dispatch from its own `useEffect` to a handler mounted in the
+ * same commit, wherever that handler sits in the tree.
+ */
+const useRegistrationEffect =
+	typeof window === "undefined" ? useEffect : useLayoutEffect;
+
 /** React bindings of one bus. Create them once, next to the bus. */
 export function createCommandHooks<TActions>(command: Command<TActions>) {
 	const { transitions, instances } = command;
@@ -27,9 +41,10 @@ export function createCommandHooks<TActions>(command: Command<TActions>) {
 	/**
 	 * Registers the handler of a command while the component is mounted.
 	 *
-	 * The handler always sees the latest render (no `useCallback` needed) and is
-	 * registered once: it is only registered again when the command or the
-	 * `instanceId` changes. The other options are read at that moment.
+	 * The handler always sees the latest committed render (no `useCallback`
+	 * needed) and is registered once: it is only registered again when the
+	 * command or the `instanceId` changes. The other options, `meta` included,
+	 * are read at that moment.
 	 */
 	function useHandle<TPath extends ActionPath<TActions>>(
 		path: TPath,
@@ -40,13 +55,15 @@ export function createCommandHooks<TActions>(command: Command<TActions>) {
 			handler: handler as AnyHandler,
 			config: config[0],
 		});
-		latest.current.handler = handler as AnyHandler;
-		latest.current.config = config[0];
-
 		const instanceId = config[0]?.instanceId;
 
-		// biome-ignore lint/correctness/useExhaustiveDependencies: instanceId is the part of the config that identifies the registration
-		useEffect(
+		useRegistrationEffect(() => {
+			latest.current.handler = handler as AnyHandler;
+			latest.current.config = config[0];
+		});
+
+		// instanceId is the part of the config that identifies the registration.
+		useRegistrationEffect(
 			() =>
 				handle(
 					path,

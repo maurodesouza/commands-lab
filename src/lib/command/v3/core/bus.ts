@@ -1,5 +1,6 @@
 import { CommandAborted } from "./errors";
 import { createInstances } from "./instances";
+import { notify } from "./keyed";
 import { createTransitions, transitionKey } from "./transitions";
 import type {
 	AbortReason,
@@ -84,17 +85,15 @@ class Run {
 	declare controller?: AbortController;
 	declare aborted?: CommandAborted;
 
+	declare readonly command: string;
+	declare readonly instanceId: string | undefined;
+
 	constructor(
 		readonly entry: Entry,
 		readonly payload: unknown,
-	) {}
-
-	get command() {
-		return this.entry.command;
-	}
-
-	get instanceId() {
-		return this.entry.instanceId;
+	) {
+		this.command = entry.command;
+		this.instanceId = entry.instanceId;
 	}
 
 	/** Created on first read: handlers that never look at it pay nothing. */
@@ -142,19 +141,17 @@ export function createCommand<TActions>(
 	// #region Events
 	const emit = (
 		type: CommandEvent["type"],
-		command: string,
-		instanceId: string | undefined,
+		target: { command: string; instanceId: string | undefined },
 		payload?: unknown,
 		extra?: Partial<CommandEvent>,
 	) => {
-		const event = { type, command, instanceId, payload, ...extra };
-		for (const listener of listeners)
-			try {
-				listener(event);
-			} catch (error) {
-				// A broken observer must not break the command: report it apart.
-				Promise.reject(error);
-			}
+		notify(listeners, {
+			type,
+			command: target.command,
+			instanceId: target.instanceId,
+			payload,
+			...extra,
+		});
 	};
 	// #endregion
 
@@ -185,21 +182,30 @@ export function createCommand<TActions>(
 
 	/** Named lanes exist only while busy; the default one lives with its handler. */
 	const release = (lane: Lane) => {
-		if (
-			lane.key !== undefined &&
-			!lane.count &&
-			!lane.queue.length &&
-			lanes.get(lane.key) === lane
-		)
+		if (lane.key !== undefined && !lane.count && !lane.queue.length)
 			lanes.delete(lane.key);
 	};
 
-	const settle = (run: Run, ok: boolean, value: unknown) => {
+	/**
+	 * The single place a run ends. `aborted` tells a run stopped by the bus from
+	 * a handler that failed, even when it failed with another call's abort.
+	 */
+	const settle = (run: Run, ok: boolean, value: unknown, aborted = false) => {
 		if (run.done) return;
 		run.done = true;
 		runs.delete(run);
 
 		const { entry, lane, gate } = run;
+
+		// The lane is freed before anyone is notified, so a listener that
+		// dispatches again finds it in its real state.
+		if (lane) {
+			if (run.started) lane.count--;
+			else {
+				const index = lane.queue.indexOf(run);
+				if (index >= 0) lane.queue.splice(index, 1);
+			}
+		}
 
 		if (run.timer !== undefined) clearTimeout(run.timer);
 		run.unlisten?.();
@@ -217,10 +223,8 @@ export function createCommand<TActions>(
 
 		if (run.transition !== undefined) transitions.dec(run.transition);
 
-		const aborted = !ok && value instanceof CommandAborted;
-
 		if (aborted) {
-			run.aborted = value;
+			run.aborted = value as CommandAborted;
 			run.controller?.abort(value);
 			run.promise.catch(noop);
 		}
@@ -231,21 +235,12 @@ export function createCommand<TActions>(
 		if (listeners.size)
 			emit(
 				ok ? "success" : aborted ? "abort" : "error",
-				entry.command,
-				entry.instanceId,
+				entry,
 				run.payload,
-				ok
-					? { result: value }
-					: { error: value, reason: aborted ? value.reason : undefined },
+				ok ? { result: value } : { error: value, reason: run.aborted?.reason },
 			);
 
 		if (!lane) return;
-
-		if (run.started) lane.count--;
-		else {
-			const index = lane.queue.indexOf(run);
-			if (index >= 0) lane.queue.splice(index, 1);
-		}
 
 		// A loop instead of recursion: a long queue of handlers that return
 		// synchronously must not grow the stack.
@@ -269,7 +264,12 @@ export function createCommand<TActions>(
 	 */
 	const abort = (run: Run, reason: AbortReason) => {
 		if (!run.done)
-			settle(run, false, new CommandAborted(reason, run.entry.command));
+			settle(run, false, new CommandAborted(reason, run.entry.command), true);
+	};
+
+	const arm = (run: Run) => {
+		if (run.timeout !== undefined)
+			run.timer = setTimeout(() => abort(run, "timeout"), run.timeout);
 	};
 
 	/** Waiting calls first, so freeing a lane never starts a call about to abort. */
@@ -295,11 +295,12 @@ export function createCommand<TActions>(
 
 		if (entry.dead) return abort(run, "disposed");
 
-		if (run.timeout !== undefined)
-			run.timer = setTimeout(() => abort(run, "timeout"), run.timeout);
+		arm(run);
 
-		if (listeners.size)
-			emit("start", entry.command, entry.instanceId, run.payload);
+		if (listeners.size) emit("start", entry, run.payload);
+
+		// A listener may have cancelled the call it was told about.
+		if (run.done) return;
 
 		let result: unknown;
 
@@ -335,6 +336,8 @@ export function createCommand<TActions>(
 					(other) => other.lane === lane && other !== run,
 					"superseded",
 				);
+				// Aborting runs user code, which may have superseded this very call.
+				if (run.done) return;
 				break;
 
 			case "drop":
@@ -347,8 +350,9 @@ export function createCommand<TActions>(
 
 			case "queue-latest":
 				if (busy) {
-					for (const queued of lane.queue.splice(0))
-						abort(queued, "superseded");
+					// Only its own kind: calls queued by another policy keep their turn.
+					for (const queued of [...lane.queue])
+						if (queued.policy === run.policy) abort(queued, "superseded");
 					return void lane.queue.push(run);
 				}
 				break;
@@ -362,9 +366,10 @@ export function createCommand<TActions>(
 					) {
 						// Follows the run in flight instead of occupying the lane.
 						run.lane = undefined;
+						arm(run);
 						other.promise.then(
 							(value) => settle(run, true, value),
-							(error) => settle(run, false, error),
+							(error) => settle(run, false, error, error === other.aborted),
 						);
 						return;
 					}
@@ -390,11 +395,7 @@ export function createCommand<TActions>(
 	const fail = (entry: Entry, payload: unknown, reason: AbortReason) => {
 		const error = new CommandAborted(reason, entry.command);
 
-		if (listeners.size)
-			emit("abort", entry.command, entry.instanceId, payload, {
-				reason,
-				error,
-			});
+		if (listeners.size) emit("abort", entry, payload, { reason, error });
 
 		return rejected(error);
 	};
@@ -413,8 +414,12 @@ export function createCommand<TActions>(
 		if (lane !== undefined)
 			run.laneName = typeof lane === "function" ? lane(payload, entry) : lane;
 
-		const debounce = config?.debounce ?? defaults.debounce;
-		const throttle = config?.throttle ?? defaults.throttle;
+		// The rate options of a dispatch replace the handler's as a pair.
+		const rate =
+			config?.debounce !== undefined || config?.throttle !== undefined
+				? config
+				: defaults;
+		const { debounce, throttle } = rate;
 
 		// Rejected before any bookkeeping: a dropped call never shows as executing.
 		if (
@@ -427,14 +432,10 @@ export function createCommand<TActions>(
 				return fail(entry, payload, "dropped");
 		}
 
-		run.promise = new Promise((resolve, reject) => {
-			run.resolve = resolve;
-			run.reject = reject;
-		});
-		runs.add(run);
-
 		const transition = config?.transition;
 
+		// Serialized before any bookkeeping: a key that cannot be serialized throws
+		// here and leaves nothing behind.
 		if (transition === undefined) {
 			if (entry.transition === undefined)
 				entry.transition = transitionKey(
@@ -443,7 +444,16 @@ export function createCommand<TActions>(
 			run.transition = entry.transition;
 		} else if (transition !== false) run.transition = transitionKey(transition);
 
+		run.promise = new Promise((resolve, reject) => {
+			run.resolve = resolve;
+			run.reject = reject;
+		});
+		runs.add(run);
+
 		if (run.transition !== undefined) transitions.inc(run.transition);
+
+		// A transition subscriber may already have cancelled it.
+		if (run.done) return run.promise;
 
 		if (signal) {
 			const onAbort = () => abort(run, "signal");
@@ -457,29 +467,36 @@ export function createCommand<TActions>(
 			const key = typeof lane === "function" ? (run.laneName as string) : "";
 			if (!entry.gates) entry.gates = new Map();
 
-			const gate = entry.gates.get(key) ?? { key, throttling: false };
-			const wait = () => {
-				if (gate.waiting) abort(gate.waiting, "superseded");
-				gate.waiting = run;
-				run.gate = gate;
-			};
+			let gate = entry.gates.get(key);
+			if (!gate) {
+				gate = { key, throttling: false };
+				entry.gates.set(key, gate);
+			}
 
-			if (debounce !== undefined) {
-				wait();
+			// The gate is fully updated before the previous waiting call is aborted:
+			// aborting runs user code, which may dispatch or dispose re-entrantly.
+			const current = gate;
+			const previous = gate.waiting;
+			const waits = debounce !== undefined || gate.throttling;
+
+			gate.waiting = waits ? run : undefined;
+			if (waits) run.gate = gate;
+
+			if (debounce !== undefined || !gate.throttling) {
 				gate.stopTimer?.();
 				gate.throttling = false;
-				gate.stopTimer = after(debounce, () => {
-					gate.waiting = gate.stopTimer = undefined;
-					closeGate(entry, gate);
-					admit(run);
-				});
-			} else if (gate.throttling) wait();
-			else openWindow(entry, gate, throttle as number | "frame");
 
-			// Set last: aborting the previous waiting call may have closed the gate.
-			entry.gates.set(key, gate);
+				if (debounce !== undefined)
+					gate.stopTimer = after(debounce, () => {
+						current.waiting = current.stopTimer = undefined;
+						closeGate(entry, current);
+						admit(run);
+					});
+				else openWindow(entry, gate, throttle as number | "frame");
+			}
 
-			if (!run.gate) admit(run);
+			if (previous) abort(previous, "superseded");
+			if (!waits) admit(run);
 		}
 
 		return run.promise;
@@ -528,11 +545,7 @@ export function createCommand<TActions>(
 			instances.add(domain, instanceId, config?.meta);
 
 		const previous = find(command, instanceId);
-
-		if (previous) {
-			kill(previous);
-			if (listeners.size) emit("replaced", command, instanceId);
-		}
+		if (previous) kill(previous);
 
 		const entry = new Entry(
 			command,
@@ -555,6 +568,9 @@ export function createCommand<TActions>(
 			byInstance.set(instanceId, entry);
 		}
 
+		// Emitted with the new handler in place, so a listener sees the final state.
+		if (previous && listeners.size) emit("replaced", entry);
+
 		return () => kill(entry);
 	};
 	// #endregion
@@ -563,13 +579,10 @@ export function createCommand<TActions>(
 	const dispatch = (command: string, payload?: unknown, config?: AnyConfig) => {
 		const instanceId = config?.instanceId;
 
-		const entry =
-			instanceId === undefined
-				? unscoped.get(command)
-				: scoped.get(command)?.get(instanceId);
+		const entry = find(command, instanceId);
 
 		if (!entry) {
-			if (listeners.size) emit("unhandled", command, instanceId, payload);
+			if (listeners.size) emit("unhandled", { command, instanceId }, payload);
 
 			return syncPaths.has(command)
 				? undefined
@@ -581,14 +594,14 @@ export function createCommand<TActions>(
 		// Hot path: a map lookup and the handler call, nothing else.
 		if (!listeners.size) return entry.handler(payload, entry);
 
-		emit("start", command, instanceId, payload);
+		emit("start", entry, payload);
 
 		try {
 			const result = entry.handler(payload, entry);
-			emit("success", command, instanceId, payload, { result });
+			emit("success", entry, payload, { result });
 			return result;
 		} catch (error) {
-			emit("error", command, instanceId, payload, { error });
+			emit("error", entry, payload, { error });
 			throw error;
 		}
 	};
@@ -601,6 +614,10 @@ export function createCommand<TActions>(
 			get(_target, key) {
 				// `then` must stay undefined or awaiting a node would call it.
 				if (typeof key !== "string" || key === "then") return undefined;
+
+				// Wrappers such as debounce helpers invoke functions through these.
+				if (key === "call" || key === "apply" || key === "bind")
+					return noop[key];
 
 				let child = children.get(key);
 				if (!child) {

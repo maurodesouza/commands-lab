@@ -287,11 +287,11 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
   }
   ```
 
-  These rejections are marked as handled by the bus: a fire-and-forget call (`onClick={() => actions.search.run(term)}`) that gets aborted is silent. Errors thrown by handlers are not: they reject normally.
+  These rejections are marked as handled by the bus: a fire-and-forget call (`onClick={() => actions.search.run(term)}`) that gets aborted is silent. Errors thrown by handlers are not: they reject normally, including a handler that fails because a command it awaited was aborted.
 
   The caller's promise settles at cancellation time. The handler is told through `signal`; whatever it returns or throws afterwards is ignored.
 
-  **Rate control.** `debounce: ms` runs only the last call after a pause. `throttle: ms | "frame"` runs the first call at once and the last one when the window (or animation frame) ends. Calls discarded on the way reject with `superseded`. With a `lane` function, each lane has its own timer. The gate runs before the policy, so `{ debounce: 300, concurrency: "latest" }` is the usual pair for search-as-you-type and autosave.
+  **Rate control.** `debounce: ms` runs only the last call after a pause. `throttle: ms | "frame"` runs the first call at once and the last one when the window (or animation frame) ends. Calls discarded on the way reject with `superseded`. With a `lane` function, each lane has its own timer. Rate options given on a dispatch replace the handler's. The gate runs before the policy, so `{ debounce: 300, concurrency: "latest" }` is the usual pair for search-as-you-type and autosave.
 
   **Transitions.** `useTransition(key)` is true from the moment a call is accepted (time spent debounced or queued included) until its promise settles, and turns false at cancellation time. The default key is `[command]`, or `[command, instanceId]` for scoped commands; `transition: [...]` overrides it and `transition: false` skips tracking.
 
@@ -332,14 +332,14 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
 
   | Dispatch | ops/s | vs. direct call |
   | --- | ---: | ---: |
-  | Direct function call | 22,900,000 | 1x |
-  | V3 sync action through `actions` | 6,700,000 | 3.4x slower |
-  | V3 async action through `actions` | 2,200,000 | 10.5x slower |
-  | V2 action through `actionsV2` | 1,090,000 | 21x slower |
+  | Direct function call | 23,900,000 | 1x |
+  | V3 sync action through `actions` | 7,000,000 | 3.4x slower |
+  | V3 async action through `actions` | 2,600,000 | 9.2x slower |
+  | V2 action through `actionsV2` | 1,090,000 | 22x slower |
 
-  `/v3` color picker, production build, headless Chrome, 120 changes with 300 unrelated transition subscribers mounted: **160 µs** per dispatch on V2 against **20 µs** on V3 sync. The V2 cost grows with the number of subscribers; the V3 cost does not.
+  `/v3` color picker, production build, headless Chrome, 120 changes with 300 unrelated transition subscribers mounted: **120 to 160 µs** per dispatch on V2 against **under 20 µs** on V3 sync, across runs. The V2 cost grows with the number of subscribers; the V3 cost does not.
 
-  Size, minified + gzip (`pnpm size`): core **2.97 kB**, React bindings **0.34 kB**, no dependencies.
+  Size, minified + gzip (`pnpm size`): core **3.02 kB**, React bindings **0.37 kB**, no dependencies.
 
   #### V2 → V3: What changed
 
@@ -356,7 +356,7 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
     - V3: `SyncAction` / `ScopedSyncAction`
   - Observability
     - V2: `console.info` inside the bus
-    - V3: `command.on(listener)` with `start`, `success`, `error`, `abort`, `unhandled` and `replaced` events; free while nothing listens
+    - V3: `command.on(listener)` with `start`, `success`, `error`, `abort`, `unhandled` and `replaced` events; free while nothing listens. A listener or subscriber that throws is reported as an unhandled rejection and never breaks a command
 
   Behavior changes to know when moving from V2:
 
@@ -389,7 +389,7 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
   | `await actions.domain.action` (missing parentheses) never settles: the proxy answers `then` | Proxy nodes are not thenables |
   | Hooks have no server snapshot: a component using `useTransitionV2` fails server rendering and falls back to the client | `getServerSnapshot` provided |
   | The bus depends on Vite (`import.meta.env`) | No environment access |
-  | No tests | 71 tests: behavior, types, hooks and the samples of this README |
+  | No tests | 87 tests: behavior, types, re-entrancy, hooks and the samples of this README |
   | Demo handlers need `useCallback`; `AsyncV2.Handler` never disposes | `useHandle` |
 
   #### Loose ends
@@ -400,8 +400,9 @@ The V1 prototype is under `src/lib/command/v1` and demonstrated by `src/componen
   - **Awaiting an aborted call throws.** The bus silences the promise it returns, not promises derived from it. `onClick={async () => { await actions.save(); toast(); }}` under `drop` reports an unhandled rejection for the outer function when the call is dropped. The continuation correctly does not run; catch with `isAborted` when awaiting, or do not await.
   - **A rate-limited action cannot be sync.** Debounce and throttle defer the call, so there is no value to return in the caller's stack. Use a sync action for the instant part and an async one for the deferred part.
   - **Sync paths should be declared in `createCommand({ sync })`.** The bus has no runtime schema: a sync action dispatched before any handler was ever registered for its path can only be recognized as sync if it was declared. Undeclared, that first call returns a handled rejected promise instead of `undefined`.
-  - **`useHandle` reads its options when it registers** (mount, or a change of command or `instanceId`). Changing `concurrency` or `debounce` between renders has no effect; the handler function itself is always the latest.
-  - **Size.** The core is 2.97 kB gzip: inside the 3 kB budget, above the 2 kB that was aimed for. Going lower means dropping policies or giving up readable internals.
+  - **`useHandle` reads its options when it registers** (mount, or a change of command or `instanceId`). Changing `concurrency`, `debounce` or `meta` between renders has no effect; the handler function itself is always the latest.
+  - **One handler per command and instance.** Registering again replaces the previous handler, and the replaced one does not come back when the newer is disposed. Two components mounted at once for the same command and `instanceId` are a bug in the application; the `replaced` event points at it.
+  - **Size.** The core is 3.02 kB gzip: 22 bytes over the 3 kB that was budgeted and above the 2 kB that was aimed for. The last bytes went into surviving listeners and handlers that re-enter the bus. Going lower means dropping policies or giving up readable internals.
 
   #### npm readiness
 
